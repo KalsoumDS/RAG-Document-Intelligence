@@ -31,6 +31,19 @@ st.set_page_config(
     initial_sidebar_state="expanded"
 )
 
+# Charte portfolio (crème / or / sépia)
+st.markdown("""
+<style>
+@import url('https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&family=IBM+Plex+Mono:wght@400;600&display=swap');
+html, body, [class*="css"] { font-family: 'Inter', ui-sans-serif, system-ui, sans-serif; }
+.stApp, [data-testid="stAppViewContainer"], .main { background: #f7f1e6 !important; }
+[data-testid="stSidebar"] { background: #ece4d2 !important; }
+header[data-testid="stHeader"] { background: transparent !important; }
+h1, h2, h3, h4 { color: #2a1f11 !important; }
+.stButton > button[kind="primary"] { background: #9a7b4f !important; border-color: #9a7b4f !important; color: #fff !important; }
+</style>
+""", unsafe_allow_html=True)
+
 # ── CSS ───────────────────────────────────────────────────────────────────────
 st.markdown("""
 <style>
@@ -44,7 +57,7 @@ st.markdown("""
 h1 {
     font-size: 2.5rem !important;
     font-weight: 800 !important;
-    background: linear-gradient(135deg, #667eea 0%, #764ba2 100%);
+    background: linear-gradient(135deg, #8a6a35 0%, #3a2c17 100%);
     -webkit-background-clip: text;
     -webkit-text-fill-color: transparent;
     background-clip: text;
@@ -180,7 +193,7 @@ h3 {
 }
 
 .stTabs [aria-selected="true"] {
-    background: linear-gradient(135deg, #667eea 0%, #764ba2 100%);
+    background: linear-gradient(135deg, #8a6a35 0%, #3a2c17 100%);
     color: white !important;
 }
 
