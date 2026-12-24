@@ -295,7 +295,7 @@ h1 {
 
 # Thème unifié "or & crème" (design system + hero) — injecté après le CSS
 # embarqué pour primer sur les styles génériques.
-inject_theme()
+inject_theme(file_types="200 Mo max · PDF, DOCX, TXT")
 
 
 # ── SESSION STATE ─────────────────────────────────────────────────────────────
