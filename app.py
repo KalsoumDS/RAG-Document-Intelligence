@@ -585,11 +585,20 @@ def main():
                         except Exception as e:
                             st.error(f"{uf.name} : {e}")
 
-        # Liste des fichiers ingérés
+        # Liste des fichiers ingérés — cartes du design system
         if st.session_state.ingested_files:
-            st.markdown(f"**{len(st.session_state.ingested_files)} document(s) indexé(s)**")
+            st.markdown(
+                f'<div class="sidebar-label">{len(st.session_state.ingested_files)} document(s) indexé(s)</div>',
+                unsafe_allow_html=True,
+            )
             for d in st.session_state.ingested_files:
-                st.markdown(f"- `{d['filename']}` ({d['n_chunks']} segments)")
+                st.markdown(
+                    f'<div class="sidebar-file">'
+                    f'<div class="sidebar-name">{d["filename"]}</div>'
+                    f'<div class="sidebar-meta">{d["n_chunks"]} segments · indexé</div>'
+                    f'</div>',
+                    unsafe_allow_html=True,
+                )
 
         st.divider()
 
