@@ -509,7 +509,6 @@ def main():
     # ── SIDEBAR ───────────────────────────────────────────────────────────────
     with st.sidebar:
         st.markdown(brand("RAG", "Document Intelligence", "Groq · Gemini · ChromaDB"), unsafe_allow_html=True)
-        st.markdown("## Configuration")
 
         # Clé API unique — détection auto : gsk_… → Groq, sinon Gemini.
         # Secrets Streamlit prioritaires, sinon saisie manuelle.
