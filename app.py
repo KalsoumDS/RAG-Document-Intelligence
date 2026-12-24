@@ -532,6 +532,34 @@ def main():
         if not api_key and not gemini_key:
             st.caption("Sans clé : réponses extractives (sans LLM).")
 
+        st.divider()
+
+        # Upload documents — l'essentiel, en haut
+        st.markdown("### Documents")
+        uploaded_files = st.file_uploader(
+            "Charger des documents",
+            type=['pdf', 'docx', 'txt'],
+            accept_multiple_files=True,
+            help="PDF, DOCX ou TXT — plusieurs fichiers acceptés"
+        )
+
+        # Liste des fichiers ingérés — cartes du design system
+        if st.session_state.ingested_files:
+            st.markdown(
+                f'<div class="sidebar-label">{len(st.session_state.ingested_files)} document(s) indexé(s)</div>',
+                unsafe_allow_html=True,
+            )
+            for d in st.session_state.ingested_files:
+                st.markdown(
+                    f'<div class="sidebar-file">'
+                    f'<div class="sidebar-name">{d["filename"]}</div>'
+                    f'<div class="sidebar-meta">{d["n_chunks"]} segments · indexé</div>'
+                    f'</div>',
+                    unsafe_allow_html=True,
+                )
+
+        st.divider()
+
         # Paramètres avancés repliés — valeurs par défaut suffisent.
         with st.expander("Paramètres avancés"):
             if is_groq:
@@ -556,17 +584,7 @@ def main():
             chunk_overlap = st.slider("Chevauchement entre les segments", 50, 400, 200, 50)
             top_k = st.slider("Nombre de segments à récupérer", 2, 8, 4)
 
-        st.divider()
-
-        # Upload documents
-        st.markdown("### Documents")
-        uploaded_files = st.file_uploader(
-            "Charger des documents",
-            type=['pdf', 'docx', 'txt'],
-            accept_multiple_files=True,
-            help="PDF, DOCX ou TXT — plusieurs fichiers acceptés"
-        )
-
+        # Indexation des fichiers uploadés (après définition des paramètres)
         if uploaded_files:
             pipeline = get_pipeline(api_key, chunk_size, chunk_overlap, model, top_k, gemini_key, gemini_model)
             for uf in uploaded_files:
@@ -584,21 +602,6 @@ def main():
                             st.success(f"{uf.name} — {stats['n_chunks']} segments indexés")
                         except Exception as e:
                             st.error(f"{uf.name} : {e}")
-
-        # Liste des fichiers ingérés — cartes du design system
-        if st.session_state.ingested_files:
-            st.markdown(
-                f'<div class="sidebar-label">{len(st.session_state.ingested_files)} document(s) indexé(s)</div>',
-                unsafe_allow_html=True,
-            )
-            for d in st.session_state.ingested_files:
-                st.markdown(
-                    f'<div class="sidebar-file">'
-                    f'<div class="sidebar-name">{d["filename"]}</div>'
-                    f'<div class="sidebar-meta">{d["n_chunks"]} segments · indexé</div>'
-                    f'</div>',
-                    unsafe_allow_html=True,
-                )
 
         st.divider()
 
