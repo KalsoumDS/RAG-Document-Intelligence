@@ -12,3 +12,4 @@ vectorstore/
 *.docx
 .pytest_cache/
 .venv/
+.streamlit/secrets.toml

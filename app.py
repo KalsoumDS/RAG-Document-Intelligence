@@ -24,6 +24,8 @@ import pandas as pd
 from pathlib import Path
 from datetime import datetime
 
+from theme_kit import inject as inject_theme, hero, mascot_html, brand
+
 # ── CONFIG ───────────────────────────────────────────────────────────────────
 st.set_page_config(
     page_title="Analyse documentaire RAG",
@@ -291,6 +293,10 @@ h1 {
 </style>
 """, unsafe_allow_html=True)
 
+# Thème unifié "or & crème" (design system + hero) — injecté après le CSS
+# embarqué pour primer sur les styles génériques.
+inject_theme()
+
 
 # ── SESSION STATE ─────────────────────────────────────────────────────────────
 def init_state():
@@ -314,7 +320,8 @@ init_state()
 # ── HELPERS ───────────────────────────────────────────────────────────────────
 @st.cache_resource(show_spinner=False)
 def get_pipeline(api_key: str, chunk_size: int, chunk_overlap: int,
-                 model: str, top_k: int):
+                 model: str, top_k: int, gemini_api_key: str = "",
+                 gemini_model: str = "gemini-2.5-flash"):
     from core.rag_pipeline import RAGPipeline
     return RAGPipeline(
         api_key=api_key,
@@ -322,6 +329,8 @@ def get_pipeline(api_key: str, chunk_size: int, chunk_overlap: int,
         chunk_overlap=chunk_overlap,
         model_name=model,
         top_k=top_k,
+        gemini_api_key=gemini_api_key,
+        gemini_model=gemini_model,
     )
 
 
@@ -488,39 +497,70 @@ def plot_chat_activity(history: list):
 
 # ── MAIN ──────────────────────────────────────────────────────────────────────
 def main():
-    # Header
-    st.markdown("""
-    # Analyse documentaire RAG
-    ## Analysez, interrogez et comparez vos documents — LangChain · Groq · ChromaDB
-    """)
-    st.divider()
+    # Header hero
+    st.markdown(hero(
+        kicker="RAG · LANGCHAIN · OLLAMA",
+        title="Analyse documentaire intelligente",
+        subtitle="Importez vos PDF, DOCX et TXT — le pipeline découpe, indexe et répond avec les sources citées. Propulsé par Groq ou Ollama en local.",
+        mascot=mascot_html("docs", "Je lis vos documents"),
+        highlight="intelligente",
+    ), unsafe_allow_html=True)
 
     # ── SIDEBAR ───────────────────────────────────────────────────────────────
     with st.sidebar:
+        st.markdown(brand("RAG", "Document Intelligence", "Groq · Ollama · ChromaDB"), unsafe_allow_html=True)
         st.markdown("## Configuration")
 
-        # API Key (depuis les secrets Streamlit ou entrée manuelle)
+        # Clés API (secrets Streamlit ou saisie manuelle). Groq prioritaire,
+        # sinon Gemini — les deux fonctionnent aussi sans config locale.
         try:
             api_key = st.secrets.get("GROQ_API_KEY", "")
+            gemini_key = st.secrets.get("GEMINI_API_KEY", "")
         except Exception:
             api_key = ""
+            gemini_key = ""
 
         if not api_key:
             api_key = st.text_input(
-                "Clé API Groq",
+                "Clé API Groq (optionnel)",
                 type="password",
-                help="Entrez votre clé API Groq (disponible sur https://console.groq.com)"
+                help="Disponible sur https://console.groq.com — ultra-rapide."
             )
-            if not api_key:
-                st.info("Entrez votre clé API Groq pour commencer.")
-                return
+        if not gemini_key:
+            gemini_key = st.text_input(
+                "Clé API Gemini (optionnel, gratuite)",
+                type="password",
+                help="Gratuite sur https://aistudio.google.com/apikey — quota généreux."
+            )
+        if not api_key and not gemini_key:
+            st.info(
+                "Ajoutez une clé **Groq** ou **Gemini** (gratuite) pour activer "
+                "la génération par LLM. Sans clé, seule la réponse extractive est disponible."
+            )
 
-        st.markdown("### Modèle")
-        model = st.selectbox(
-            "Modèle Groq",
-            ["llama-3.3-70b-versatile", "llama3-70b-8192", "mixtral-8x7b-32768", "gemma2-9b-it", "llama-3.1-8b-instant"],
-            help="Modèles open-source ultra-rapides hébergés sur Groq"
-        )
+        if api_key:
+            st.markdown("### Modèle")
+            model = st.selectbox(
+                "Modèle Groq",
+                ["openai/gpt-oss-120b", "qwen/qwen3.8-27b", "openai/gpt-oss-20b",
+                 "llama-3.3-70b-versatile", "llama3-70b-8192", "mixtral-8x7b-32768",
+                 "gemma2-9b-it", "llama-3.1-8b-instant"],
+                help="gpt-oss-120b recommandé — accessible avec la plupart des clés Groq récentes."
+            )
+            active_model = f"groq:{model}"
+            gemini_model = "gemini-2.5-flash"
+        elif gemini_key:
+            model = "llama-3.3-70b-versatile"
+            gemini_model = st.text_input(
+                "Modèle Gemini",
+                value="gemini-2.5-flash",
+                help="Modèle Gemini à utiliser (ex. gemini-2.5-flash, gemini-2.0-flash)."
+            )
+            active_model = f"gemini:{gemini_model}"
+        else:
+            model = "llama-3.3-70b-versatile"
+            gemini_model = "gemini-2.5-flash"
+            active_model = "extractif (sans LLM)"
 
         st.markdown("### Découpage des documents")
         chunk_size = st.slider("Taille des segments (caractères)", 500, 2000, 1000, 100)
@@ -541,7 +581,7 @@ def main():
         )
 
         if uploaded_files:
-            pipeline = get_pipeline(api_key, chunk_size, chunk_overlap, model, top_k)
+            pipeline = get_pipeline(api_key, chunk_size, chunk_overlap, model, top_k, gemini_key, gemini_model)
             for uf in uploaded_files:
                 if uf.name not in [d['filename'] for d in st.session_state.ingested_files]:
                     with st.spinner(f"Indexation de {uf.name}…"):
@@ -615,7 +655,7 @@ def main():
         return
 
     pipeline = st.session_state.pipeline or get_pipeline(
-        api_key, chunk_size, chunk_overlap, model, top_k
+        api_key, chunk_size, chunk_overlap, model, top_k, gemini_key, gemini_model
     )
 
     # ── ONGLETS ───────────────────────────────────────────────────────────────
@@ -679,7 +719,7 @@ def main():
                             with st.expander(f"{result['n_sources']} source(s) consultée(s)"):
                                 st.markdown(format_sources(result['sources']), unsafe_allow_html=True)
                         if not result.get('generation_failed'):
-                            st.caption(f"{latency:.2f} s · {model} · {result['n_sources']} segments utilisés")
+                            st.caption(f"{latency:.2f} s · {active_model} · {result['n_sources']} segments utilisés")
 
                         st.session_state.chat_history.append({
                             'role': 'assistant',
@@ -687,7 +727,7 @@ def main():
                             'sources': result.get('sources', []),
                             'generation_failed': result.get('generation_failed', False),
                             'latency': latency,
-                            'model': model,
+                            'model': active_model,
                             'timestamp': datetime.now().isoformat()
                         })
                     except Exception as e:

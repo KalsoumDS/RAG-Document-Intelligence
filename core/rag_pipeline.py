@@ -280,6 +280,70 @@ def group_chunks_by_source_page(chunks: list[Document]) -> list[tuple[tuple[str,
     return groups
 
 
+_EXTRACTIVE_STOPWORDS = {
+    "les", "des", "une", "est", "pour", "avec", "dans", "que", "qui", "sur",
+    "pas", "plus", "tout", "tous", "cette", "ces", "son", "sa", "ses", "leur",
+    "leurs", "vous", "nous", "etre", "avoir", "fait", "faire", "aussi", "comme",
+    "mais", "donc", "car", "the", "and", "for", "with", "that", "this", "from",
+    "are", "was", "were", "have", "has", "not", "what", "when", "where", "which",
+    "comment", "pourquoi", "quel", "quelle", "quels", "quelles", "donne",
+}
+
+
+def _content_tokens(text: str) -> set:
+    """Tokens normalisés (minuscules, sans accents) filtrés des stopwords."""
+    import re
+    import unicodedata
+
+    normalized = unicodedata.normalize("NFKD", text.lower())
+    normalized = "".join(c for c in normalized if not unicodedata.combining(c))
+    return {
+        token
+        for token in re.findall(r"[a-z0-9]+", normalized)
+        if len(token) > 2 and token not in _EXTRACTIVE_STOPWORDS
+    }
+
+
+def extractive_answer(question: str, context: str, max_sentences: int = 3) -> str:
+    """Réponse extractive : assemble les phrases les plus pertinentes du contexte.
+
+    Utilisée quand aucun LLM n'est configuré — produit une réponse lisible
+    directement à partir des passages retrouvés, sans appel externe.
+    """
+    import re
+
+    q_tokens = _content_tokens(question)
+    body = "\n".join(
+        line for line in context.splitlines() if not line.startswith("[Source")
+    )
+    sentences = [
+        s.strip() for s in re.split(r"(?<=[.!?])\s+", body) if len(s.strip()) > 30
+    ]
+    scored = []
+    for sentence in sentences:
+        overlap = len(q_tokens & _content_tokens(sentence))
+        if overlap:
+            scored.append((overlap, len(sentence), sentence))
+    if not scored:
+        return (
+            "Aucun passage du contexte ne répond directement à cette question. "
+            "Reformulez-la ou chargez d'autres documents."
+        )
+    # Meilleur recouvrement d'abord, phrases courtes en départage.
+    scored.sort(key=lambda item: (-item[0], item[1]))
+    chosen = []
+    seen = set()
+    for _, _, sentence in scored:
+        key = sentence[:60].lower()
+        if key in seen:
+            continue
+        seen.add(key)
+        chosen.append(sentence)
+        if len(chosen) >= max_sentences:
+            break
+    return " ".join(chosen)
+
+
 class RAGPipeline:
     """
     Pipeline RAG complet :
@@ -292,17 +356,28 @@ class RAGPipeline:
 
     def __init__(
         self,
-        api_key: str,
+        api_key: str = "",
         persist_dir: str = "./chroma_db",
         chunk_size: int = 1000,
         chunk_overlap: int = 200,
-        model_name: str = "llama-3.3-70b-versatile",
+        model_name: str = "openai/gpt-oss-120b",
         embedding_model: str = "paraphrase-multilingual-MiniLM-L12-v2",
         top_k: int = 4,
         temperature: float = 0.1,
+        gemini_api_key: str = "",
+        llm_provider: str = "auto",
+        gemini_model: str = "gemini-2.5-flash",
     ):
-        os.environ["GROQ_API_KEY"] = api_key
-        self.api_key = api_key
+        self.api_key = api_key or ""
+        self.gemini_api_key = gemini_api_key or ""
+        if self.api_key:
+            os.environ["GROQ_API_KEY"] = self.api_key
+        if llm_provider == "auto":
+            llm_provider = "groq" if self.api_key else (
+                "gemini" if self.gemini_api_key else None
+            )
+        self.llm_provider = llm_provider
+        self.gemini_model = gemini_model
         self.persist_dir = persist_dir
         self.chunk_size = chunk_size
         self.chunk_overlap = chunk_overlap
@@ -315,12 +390,16 @@ class RAGPipeline:
             model_name=embedding_model
         )
 
-        # LLM Groq
-        self.llm = ChatGroq(
-            model_name=model_name,
-            temperature=temperature,
-            groq_api_key=api_key,
-            max_tokens=2048,
+        # LLM : Groq ou Gemini (API compatible OpenAI, tier gratuit).
+        self.llm = (
+            ChatGroq(
+                model_name=model_name,
+                temperature=temperature,
+                groq_api_key=self.api_key,
+                max_tokens=2048,
+            )
+            if self.llm_provider == "groq"
+            else None
         )
 
         # Text splitter
@@ -440,10 +519,39 @@ class RAGPipeline:
             local_chunks=self._local_chunks().get(source),
         )
 
+    def _gemini_generate(self, prompt: str) -> str:
+        """Generate text via the Gemini OpenAI-compatible endpoint (free tier)."""
+        import json
+        import urllib.request
+
+        request = urllib.request.Request(
+            "https://generativelanguage.googleapis.com/v1beta/openai/chat/completions",
+            data=json.dumps({
+                "model": self.gemini_model,
+                "temperature": self.temperature,
+                "max_tokens": 2048,
+                "messages": [{"role": "user", "content": prompt}],
+            }).encode("utf-8"),
+            headers={
+                "Content-Type": "application/json",
+                "Authorization": f"Bearer {self.gemini_api_key}",
+            },
+        )
+        with urllib.request.urlopen(request, timeout=120) as response:
+            data = json.loads(response.read().decode("utf-8"))
+        return data["choices"][0]["message"]["content"].strip()
+
     def _invoke_llm(self, prompt: str) -> str:
         """Invoke the configured chat model and return its response text."""
-        response = self.llm.invoke(prompt)
-        return response.content
+        llm = getattr(self, "llm", None)
+        if llm is not None:
+            return llm.invoke(prompt).content
+        if getattr(self, "llm_provider", None) == "gemini":
+            return self._gemini_generate(prompt)
+        raise RuntimeError(
+            "Aucune clé API configurée — ajoutez une clé Groq ou Gemini "
+            "(gratuite sur https://aistudio.google.com/apikey)."
+        )
 
     def query(self, question: str, return_sources: bool = True) -> Dict[str, Any]:
         """
@@ -485,19 +593,29 @@ class RAGPipeline:
             })
         context = "\n\n---\n\n".join(group_texts)
 
-        # Générer la réponse
+        # Générer la réponse : LLM si configuré, sinon extractif sans appel externe.
         prompt = RAG_PROMPT.format(context=context, question=question)
         generation_error = None
+        llm_available = (
+            getattr(self, "llm", None) is not None
+            or getattr(self, "llm_provider", None) is not None
+        )
         try:
-            answer = self._invoke_llm(prompt)
+            answer = self._invoke_llm(prompt) if llm_available else None
         except Exception as e:
             generation_error = e
             answer = None
+        if answer is None and generation_error is None:
+            answer = extractive_answer(question, context)
 
         result = {
             'question': question,
             'answer': answer,
             'n_sources': len(relevant_docs),
+            'engine': (
+                'llm' if llm_available and generation_error is None
+                else 'extractive'
+            ),
         }
         if generation_error is not None:
             result['generation_failed'] = True
