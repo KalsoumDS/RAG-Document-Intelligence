@@ -499,16 +499,16 @@ def plot_chat_activity(history: list):
 def main():
     # Header hero
     st.markdown(hero(
-        kicker="RAG · LANGCHAIN · OLLAMA",
+        kicker="RAG · LANGCHAIN · CHROMADB",
         title="Analyse documentaire intelligente",
-        subtitle="Importez vos PDF, DOCX et TXT — le pipeline découpe, indexe et répond avec les sources citées. Propulsé par Groq ou Ollama en local.",
+        subtitle="Importez vos PDF, DOCX et TXT — le pipeline découpe, indexe et répond avec les sources citées. Propulsé par Groq, Gemini ou le mode extractif sans clé.",
         mascot=mascot_html("docs", "Je lis vos documents"),
         highlight="intelligente",
     ), unsafe_allow_html=True)
 
     # ── SIDEBAR ───────────────────────────────────────────────────────────────
     with st.sidebar:
-        st.markdown(brand("RAG", "Document Intelligence", "Groq · Ollama · ChromaDB"), unsafe_allow_html=True)
+        st.markdown(brand("RAG", "Document Intelligence", "Groq · Gemini · ChromaDB"), unsafe_allow_html=True)
         st.markdown("## Configuration")
 
         # Clés API (secrets Streamlit ou saisie manuelle). Groq prioritaire,
@@ -619,7 +619,7 @@ def main():
         st.markdown("""
         ---
         **Technologies :**
-        LangChain · Groq · Hugging Face · ChromaDB · Streamlit
+        LangChain · Groq · Gemini · Hugging Face · ChromaDB · Streamlit
 
         **Auteur :**
         [Oumou Kaltoum Sall](https://github.com/KalsoumDS)
