@@ -511,63 +511,51 @@ def main():
         st.markdown(brand("RAG", "Document Intelligence", "Groq · Gemini · ChromaDB"), unsafe_allow_html=True)
         st.markdown("## Configuration")
 
-        # Clés API (secrets Streamlit ou saisie manuelle). Groq prioritaire,
-        # sinon Gemini — les deux fonctionnent aussi sans config locale.
+        # Clé API unique — détection auto : gsk_… → Groq, sinon Gemini.
+        # Secrets Streamlit prioritaires, sinon saisie manuelle.
         try:
-            api_key = st.secrets.get("GROQ_API_KEY", "")
-            gemini_key = st.secrets.get("GEMINI_API_KEY", "")
+            api_key = st.secrets.get("GROQ_API_KEY") or st.secrets.get("GEMINI_API_KEY", "")
         except Exception:
             api_key = ""
-            gemini_key = ""
 
         if not api_key:
             api_key = st.text_input(
-                "Clé API Groq (optionnel)",
+                "Clé API (optionnel)",
                 type="password",
-                help="Disponible sur https://console.groq.com — ultra-rapide."
+                placeholder="gsk_… (Groq) ou clé Gemini",
+                help="Groq : console.groq.com — Gemini : aistudio.google.com/apikey (gratuit)."
             )
-        if not gemini_key:
-            gemini_key = st.text_input(
-                "Clé API Gemini (optionnel, gratuite)",
-                type="password",
-                help="Gratuite sur https://aistudio.google.com/apikey — quota généreux."
-            )
+
+        is_groq = api_key.startswith("gsk_")
+        gemini_key = "" if is_groq else api_key
+        api_key = api_key if is_groq else ""
+
         if not api_key and not gemini_key:
-            st.info(
-                "Ajoutez une clé **Groq** ou **Gemini** (gratuite) pour activer "
-                "la génération par LLM. Sans clé, seule la réponse extractive est disponible."
-            )
+            st.caption("Sans clé : réponses extractives (sans LLM).")
 
-        if api_key:
-            st.markdown("### Modèle")
-            model = st.selectbox(
-                "Modèle Groq",
-                ["openai/gpt-oss-120b", "qwen/qwen3.8-27b", "openai/gpt-oss-20b",
-                 "llama-3.3-70b-versatile", "llama3-70b-8192", "mixtral-8x7b-32768",
-                 "gemma2-9b-it", "llama-3.1-8b-instant"],
-                help="gpt-oss-120b recommandé — accessible avec la plupart des clés Groq récentes."
-            )
-            active_model = f"groq:{model}"
-            gemini_model = "gemini-2.5-flash"
-        elif gemini_key:
-            model = "llama-3.3-70b-versatile"
-            gemini_model = st.text_input(
-                "Modèle Gemini",
-                value="gemini-2.5-flash",
-                help="Modèle Gemini à utiliser (ex. gemini-2.5-flash, gemini-2.0-flash)."
-            )
-            active_model = f"gemini:{gemini_model}"
-        else:
-            model = "llama-3.3-70b-versatile"
-            gemini_model = "gemini-2.5-flash"
-            active_model = "extractif (sans LLM)"
+        # Paramètres avancés repliés — valeurs par défaut suffisent.
+        with st.expander("Paramètres avancés"):
+            if is_groq:
+                model = st.selectbox(
+                    "Modèle Groq",
+                    ["openai/gpt-oss-120b", "openai/gpt-oss-20b",
+                     "llama-3.3-70b-versatile", "llama3-70b-8192",
+                     "gemma2-9b-it", "llama-3.1-8b-instant"],
+                )
+                active_model = f"groq:{model}"
+                gemini_model = "gemini-2.5-flash"
+            elif gemini_key:
+                model = "llama-3.3-70b-versatile"
+                gemini_model = st.text_input("Modèle Gemini", value="gemini-2.5-flash")
+                active_model = f"gemini:{gemini_model}"
+            else:
+                model = "llama-3.3-70b-versatile"
+                gemini_model = "gemini-2.5-flash"
+                active_model = "extractif (sans LLM)"
 
-        st.markdown("### Découpage des documents")
-        chunk_size = st.slider("Taille des segments (caractères)", 500, 2000, 1000, 100)
-        chunk_overlap = st.slider("Chevauchement entre les segments", 50, 400, 200, 50)
-
-        st.markdown("### Recherche documentaire")
-        top_k = st.slider("Nombre de segments à récupérer", 2, 8, 4)
+            chunk_size = st.slider("Taille des segments (caractères)", 500, 2000, 1000, 100)
+            chunk_overlap = st.slider("Chevauchement entre les segments", 50, 400, 200, 50)
+            top_k = st.slider("Nombre de segments à récupérer", 2, 8, 4)
 
         st.divider()
 
