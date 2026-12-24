@@ -114,8 +114,18 @@ def select_summary_excerpt(full_text: str, max_chars: int = 16000, windows: int 
     return "\n\n".join(excerpts)
 
 
-def expand_retrieved_chunks(vectorstore, relevant_docs: list, neighbors: int = 1) -> list:
-    """Add adjacent chunks to each match so the model receives complete context."""
+def expand_retrieved_chunks(
+    vectorstore,
+    relevant_docs: list,
+    neighbors: int = 1,
+    local_chunks: Optional[Dict[str, Dict[int, Document]]] = None,
+) -> list:
+    """Add adjacent chunks to each match so the model receives complete context.
+
+    ``local_chunks`` maps ``source`` -> ``{chunk_id: Document}`` for chunks
+    already held in memory; it avoids re-fetching the whole document from the
+    vector store on every query.
+    """
     by_source: dict[str, dict[int, Document]] = {}
     selected: dict[str, set[int]] = {}
     for document in relevant_docs:
@@ -128,19 +138,32 @@ def expand_retrieved_chunks(vectorstore, relevant_docs: list, neighbors: int = 1
         else:
             by_source.setdefault(source, {})[-1] = document
 
+    if local_chunks is None:
+        local_chunks = {}
     for source in selected:
+        source_chunks = by_source.setdefault(source, {})
+        local = local_chunks.get(source)
+        if local is not None:
+            for chunk_id in selected[source]:
+                if chunk_id in local:
+                    source_chunks[chunk_id] = local[chunk_id]
+            continue
         stored = vectorstore.get(
             where={"source": source},
             include=["documents", "metadatas"],
         )
-        source_chunks = by_source.setdefault(source, {})
+        source_cache = {}
         for metadata, content in zip(stored["metadatas"], stored["documents"]):
             chunk_id = metadata.get("chunk_id")
-            if isinstance(chunk_id, int) and chunk_id in selected[source]:
-                source_chunks[chunk_id] = Document(
-                    page_content=content,
-                    metadata=metadata,
-                )
+            if not isinstance(chunk_id, int):
+                continue
+            document = Document(page_content=content, metadata=metadata)
+            source_cache[chunk_id] = document
+            if chunk_id in selected[source]:
+                source_chunks[chunk_id] = document
+        # Prime the in-memory cache so subsequent queries skip ChromaDB.
+        if source_cache:
+            local_chunks[source] = source_cache
 
     return [
         document
@@ -149,43 +172,75 @@ def expand_retrieved_chunks(vectorstore, relevant_docs: list, neighbors: int = 1
     ]
 
 
+def _suffix_prefix_overlap(text: str, pattern: str, limit: int = 500) -> int:
+    """Longest ``k <= limit`` such that ``text`` ends with ``pattern[:k]``.
+
+    KMP-based (O(limit)) — replaces a previous O(limit^2) ``endswith`` scan
+    that ran on every chunk of every query.
+    """
+    max_k = min(limit, len(text), len(pattern))
+    if max_k <= 0:
+        return 0
+    prefix = pattern[:max_k]
+    pi = [0] * max_k
+    k = 0
+    for i in range(1, max_k):
+        while k and prefix[i] != prefix[k]:
+            k = pi[k - 1]
+        if prefix[i] == prefix[k]:
+            k += 1
+        pi[i] = k
+    state = 0
+    for ch in text[-max_k:]:
+        while state and ch != prefix[state]:
+            state = pi[state - 1]
+        if ch == prefix[state]:
+            state += 1
+            if state == max_k:
+                state = pi[state - 1]
+    if text.endswith(prefix):
+        return max_k
+    return state
+
+
 def merge_chunk_overlaps(chunks: list[Document]) -> str:
     """Join adjacent chunks without duplicating their configured overlap text."""
     merged = ""
     for chunk in chunks:
         content = chunk.page_content.strip()
-        overlap_limit = min(len(merged), len(content), 500)
-        overlap = max(
-            (
-                size
-                for size in range(1, overlap_limit + 1)
-                if merged.endswith(content[:size])
-            ),
-            default=0,
-        )
-        if merged and content:
-            merged += content[overlap:] if overlap else "\n\n" + content
-        else:
-            merged += content
+        if not content:
+            continue
+        if not merged:
+            merged = content
+            continue
+        overlap = _suffix_prefix_overlap(merged, content)
+        merged += content[overlap:] if overlap else "\n\n" + content
     return merged
 
 
-def get_indexed_document_text(vectorstore, source: str) -> str:
+def get_indexed_document_text(
+    vectorstore,
+    source: str,
+    local_chunks: Optional[Dict[int, Document]] = None,
+) -> str:
     """Rebuild a complete document from ordered, overlapping vector-store chunks."""
-    stored = vectorstore.get(
-        where={"source": source},
-        include=["documents", "metadatas"],
-    )
-    chunks = sorted(
-        zip(stored["metadatas"], stored["documents"]),
-        key=lambda item: item[0].get("chunk_id", 0),
-    )
+    if local_chunks:
+        chunks = [local_chunks[key] for key in sorted(local_chunks)]
+    else:
+        stored = vectorstore.get(
+            where={"source": source},
+            include=["documents", "metadatas"],
+        )
+        chunks = [
+            Document(page_content=content, metadata=metadata)
+            for metadata, content in sorted(
+                zip(stored["metadatas"], stored["documents"]),
+                key=lambda item: item[0].get("chunk_id", 0),
+            )
+        ]
     if not chunks:
         raise ValueError("Aucun passage indexé pour ce document.")
-    return merge_chunk_overlaps([
-        Document(page_content=content, metadata=metadata)
-        for metadata, content in chunks
-    ])
+    return merge_chunk_overlaps(chunks)
 
 
 def group_chunks_by_source_page(chunks: list[Document]) -> list[tuple[tuple[str, str], list[Document]]]:
@@ -279,6 +334,9 @@ class RAGPipeline:
         # Vector store
         self.vectorstore: Optional[Chroma] = None
         self.ingested_docs: List[Dict] = []
+        # In-memory chunk cache: source -> {chunk_id: Document}.
+        # Avoids re-fetching whole documents from ChromaDB on every query.
+        self._chunks_by_source: Dict[str, Dict[int, Document]] = {}
         self._load_existing_store()
 
     def _load_existing_store(self):
@@ -361,7 +419,26 @@ class RAGPipeline:
             doc for doc in self.ingested_docs if doc['filename'] != filename
         ]
         self.ingested_docs.append(stats)
+        chunk_store = getattr(self, '_chunks_by_source', None)
+        if chunk_store is None:
+            chunk_store = self._chunks_by_source = {}
+        chunk_store[filename] = {i: chunk for i, chunk in enumerate(chunks)}
         return stats
+
+    def _local_chunks(self) -> Dict[str, Dict[int, Document]]:
+        """In-memory chunk cache, tolerating instances built without __init__ (tests)."""
+        cache = getattr(self, '_chunks_by_source', None)
+        if cache is None:
+            cache = self._chunks_by_source = {}
+        return cache
+
+    def document_text(self, source: str) -> str:
+        """Full text of an indexed document, preferring the in-memory chunk cache."""
+        return get_indexed_document_text(
+            self.vectorstore,
+            source,
+            local_chunks=self._local_chunks().get(source),
+        )
 
     def _invoke_llm(self, prompt: str) -> str:
         """Invoke the configured chat model and return its response text."""
@@ -383,14 +460,30 @@ class RAGPipeline:
 
         # Récupérer les chunks pertinents
         relevant_docs = retriever.invoke(question)
-        context_docs = expand_retrieved_chunks(self.vectorstore, relevant_docs, neighbors=1)
+        context_docs = expand_retrieved_chunks(
+            self.vectorstore, relevant_docs, neighbors=1,
+            local_chunks=self._local_chunks(),
+        )
         context_groups = group_chunks_by_source_page(context_docs)
 
-        # Construire le contexte
-        context = "\n\n---\n\n".join(
-            f"[Source : {source}; page : {page}]\n{merge_chunk_overlaps(chunks)}"
-            for (source, page), chunks in context_groups
-        )
+        # Construire le contexte (merge calculé une seule fois par groupe)
+        group_texts = []
+        source_entries = []
+        for (source, page_label), chunks in context_groups:
+            merged = merge_chunk_overlaps(chunks)
+            group_texts.append(f"[Source : {source}; page : {page_label}]\n{merged}")
+            first_chunk = chunks[0].metadata.get("chunk_id", 0)
+            last_chunk = chunks[-1].metadata.get("chunk_id", first_chunk)
+            source_entries.append({
+                'source': source,
+                'chunk_id': first_chunk,
+                'first_chunk_id': first_chunk,
+                'last_chunk_id': last_chunk,
+                'page': page_label if page_label != "non précisée" else None,
+                'content': merged,
+                'relevance_score': None,
+            })
+        context = "\n\n---\n\n".join(group_texts)
 
         # Générer la réponse
         prompt = RAG_PROMPT.format(context=context, question=question)
@@ -414,19 +507,7 @@ class RAGPipeline:
                 result['generation_status_code'] = status_code
 
         if return_sources:
-            result['sources'] = []
-            for (source, page_label), group in context_groups:
-                first_chunk = group[0].metadata.get("chunk_id", 0)
-                last_chunk = group[-1].metadata.get("chunk_id", first_chunk)
-                result['sources'].append({
-                    'source': source,
-                    'chunk_id': first_chunk,
-                    'first_chunk_id': first_chunk,
-                    'last_chunk_id': last_chunk,
-                    'page': page_label if page_label != "non précisée" else None,
-                    'content': merge_chunk_overlaps(group),
-                    'relevance_score': None,
-                })
+            result['sources'] = source_entries
 
         return result
 
@@ -483,21 +564,25 @@ class RAGPipeline:
         if not self.ingested_docs:
             raise ValueError("Aucun document ingéré.")
 
-        results = {}
-        for doc_info in self.ingested_docs:
+        local_chunks = self._local_chunks()
+
+        def _answer_for(doc_info):
             source = doc_info['filename']
-            retriever = self.vectorstore.as_retriever(
-                search_kwargs={
-                    "k": 2,
-                    "filter": {"source": source}
-                }
-            )
-            relevant = retriever.invoke(question)
-            if relevant:
+            try:
+                retriever = self.vectorstore.as_retriever(
+                    search_kwargs={
+                        "k": 2,
+                        "filter": {"source": source}
+                    }
+                )
+                relevant = retriever.invoke(question)
+                if not relevant:
+                    return source, "Aucune information pertinente trouvée dans ce document."
                 context_docs = expand_retrieved_chunks(
                     self.vectorstore,
                     relevant,
                     neighbors=1,
+                    local_chunks=local_chunks,
                 )
                 context = "\n\n".join(
                     merge_chunk_overlaps(group)
@@ -505,16 +590,25 @@ class RAGPipeline:
                 )
                 prompt = RAG_PROMPT.format(context=context, question=question)
                 try:
-                    results[source] = self._invoke_llm(prompt)
+                    return source, self._invoke_llm(prompt)
                 except Exception as error:
-                    results[source] = (
+                    return source, (
                         "La réponse de l’assistant n’a pas pu être générée pour ce document. "
                         f"Type d’erreur : {type(error).__name__}. Réessayez plus tard."
                     )
-            else:
-                results[source] = "Aucune information pertinente trouvée dans ce document."
+            except Exception as error:
+                return source, (
+                    "La comparaison n’a pas pu être effectuée pour ce document. "
+                    f"Type d’erreur : {type(error).__name__}."
+                )
 
-        return results
+        # Appels LLM indépendants par document : exécutés en parallèle
+        # pour éviter une latence séquentielle de N × temps de réponse.
+        from concurrent.futures import ThreadPoolExecutor
+        workers = min(len(self.ingested_docs), 4)
+        with ThreadPoolExecutor(max_workers=workers) as pool:
+            pairs = list(pool.map(_answer_for, self.ingested_docs))
+        return dict(pairs)
 
     def reset(self):
         """Vide le vectorstore et repart de zéro."""
@@ -523,6 +617,7 @@ class RAGPipeline:
             shutil.rmtree(self.persist_dir)
         self.vectorstore = None
         self.ingested_docs = []
+        self._chunks_by_source = {}
 
     @property
     def n_documents(self) -> int:

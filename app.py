@@ -373,10 +373,8 @@ def format_sources(sources: list) -> str:
     return markup
 
 
-def indexed_document_text(vectorstore, filename: str) -> str:
-    from core.rag_pipeline import get_indexed_document_text
-
-    return get_indexed_document_text(vectorstore, filename)
+def indexed_document_text(pipeline, filename: str) -> str:
+    return pipeline.document_text(filename)
 
 
 def render_generation_failure(sources: list) -> None:
@@ -733,7 +731,7 @@ def main():
                     fname = doc['filename']
                     try:
                         st.session_state.summaries[fname] = pipeline.summarize(
-                            text=indexed_document_text(pipeline.vectorstore, fname),
+                            text=indexed_document_text(pipeline, fname),
                             file_path=fname,
                         )
                     except Exception as e:
@@ -755,7 +753,7 @@ def main():
                 with st.spinner(f"Analyse de {fname}…"):
                     try:
                         summary = pipeline.summarize(
-                            text=indexed_document_text(pipeline.vectorstore, fname),
+                            text=indexed_document_text(pipeline, fname),
                             file_path=fname,
                         )
                         st.session_state.summaries[fname] = summary

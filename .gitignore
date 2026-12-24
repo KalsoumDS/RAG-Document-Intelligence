@@ -11,3 +11,4 @@ vectorstore/
 *.pdf
 *.docx
 .pytest_cache/
+.venv/
